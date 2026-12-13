@@ -15,3 +15,8 @@ This storefront expects the existing Blendday database and policies. The private
 supplier inventory, admin identity, initial SQL, and original hosting metadata
 are intentionally not part of the public repository. Do not initialize a new
 database from this public copy.
+
+Guest checkout is available in test mode without signing in. Guest test orders
+are recorded for the admin but do not reserve inventory, collect payment or enter
+fulfilment. Apply the included migration to the existing Blendday database before
+publishing the client change. The migration does not replace the initial schema.
