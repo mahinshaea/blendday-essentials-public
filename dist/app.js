@@ -73,14 +73,143 @@ function sourcing(p){
 const s=sources.find(row=>row.product_id===p.id)
 if(!s)return ''
 const net=p.price-Number(s.cost)-50
-return '<div class="supply"><a target="_blank" rel="noopener noreferrer" class="line" href="'+esc(s.link)+'">Dropplier →</a><br>'+esc(s.sku)+'<br>Cost '+money(Number(s.cost))+' · Est. '+money(Math.round(net*100)/100)+' ('+(100*net/p.price).toFixed(1)+'%)<br>After WELCOME10 '+money(Math.round((net-Math.floor(p.price/10))*100)/100)+'</div>'
+return '<div class="supply"><a target="_blank" rel="noopener noreferrer" class="line" href="'+esc(/^https:\/\//i.test(s.link)?s.link:'#')+'">Dropplier →</a><br>'+esc(s.sku)+'<br>Cost '+money(Number(s.cost))+' · Est. '+money(Math.round(net*100)/100)+' ('+(100*net/p.price).toFixed(1)+'%)<br>After WELCOME10 '+money(Math.round((net-Math.floor(p.price/10))*100)/100)+'</div>'
 }
-async function admin(){if(!auth)return signin('admin');show('Store admin','<p>Checking access…</p>');try{
-if(!await rpc('manager'))return show('Restricted access','<p>Sign in with the verified owner email.</p>'+btn('Sign out','logout()','solid'))
-let list=await db('orders?order=created_at.desc');inventory=await db('products?order=id.asc');sources=await db('sourcing?select=*')
-show('Store admin','<h3>'+list.length+' orders · '+money(list.filter(o=>o.status==='Delivered').reduce((s,o)=>s+o.total,0))+' delivered</h3>'+orders(list,true)+'<h3>Inventory</h3><p>Supplier prices checked 12 Dec 2026. Estimates deduct ₹50 for delivery and exclude customer shipping charges, taxes, ads, fees and returns. Stock is a local test limit. Check supplier availability before fulfilment.</p>'+btn('New product','edit()','solid')+inventory.map(p=>'<div class="row">'+picture(p)+'<div class="grow">'+esc(p.name)+'<br>'+money(p.price)+' · '+(p.active?p.stock+' left':'Hidden')+sourcing(p)+'</div>'+btn('Edit','edit('+p.id+')','line')+'</div>').join('')+btn('Sign out','logout()','solid'))
-}catch(e){fail(e)}}
-async function statusChange(id,status){if(!confirm('Mark order as '+status+'?'))return;try{await db('orders?id=eq.'+id,{status},'PATCH');await refresh();admin()}catch(e){fail(e)}}
+const adminViews=['Overview','Orders','Inventory','Customers']
+const orderStages=['Pending','Packed','Shipped','Delivered','Cancelled']
+const adminFormatDate=new Intl.DateTimeFormat('en-IN',{dateStyle:'medium',timeZone:'Asia/Kolkata'})
+let adminState=null, adminView='Overview', adminRevision=0, adminBusy=false
+const adminFind=(value,query)=>String(value??'').toLowerCase().includes(query)
+const adminTotal=(list,field='total')=>list.reduce((total,row)=>total+(Number(row[field])||0),0)
+const adminOption=(value,label=value)=>'<option value="'+esc(value)+'">'+esc(label)+'</option>'
+const adminCards=rows=>'<div class="admin-cards">'+rows.map(([label,value])=>'<div><span>'+esc(label)+'</span><strong>'+esc(value)+'</strong></div>').join('')+'</div>'
+async function adminList(path){
+  const rows=[],limit=200
+  for(let offset=0;offset<4000;offset+=limit){
+    const batch=await db(path+'&limit='+limit+'&offset='+offset)
+    if(!Array.isArray(batch))throw Error('Unexpected admin data. Try refreshing.')
+    rows.push(...batch)
+    if(batch.length<limit)return {rows,partial:false}
+  }
+  return {rows,partial:true}
+}
+async function admin(view=adminView){
+  if(!auth){adminState=null;return signin('admin')}
+  const request=++adminRevision,user=auth.user.id
+  show('Store admin','<p role="status">Checking access…</p>')
+  adminState=null
+  try{
+    const allowed=await rpc('manager')
+    if(request!==adminRevision||!panel.open||auth?.user?.id!==user||$('#title').textContent!=='Store admin')return
+    if(allowed!==true)return show('Restricted access','<p>Sign in with the verified owner email.</p>'+btn('Sign out','logout()','solid'))
+    const [orderData,productData,supplierData]=await Promise.all([
+      adminList('orders?order=created_at.desc,id.desc'),adminList('products?order=id.asc'),
+      adminList('sourcing?order=product_id.asc').catch(()=>({rows:[],unavailable:true}))
+    ])
+    if(request!==adminRevision||!panel.open||auth?.user?.id!==user||$('#title').textContent!=='Store admin')return
+    inventory=productData.rows;sources=supplierData.rows
+    adminState={user,orders:orderData.rows,partial:orderData.partial||productData.partial||supplierData.partial,supplyUnavailable:supplierData.unavailable}
+    adminScreen(view)
+  }catch(e){if(request===adminRevision&&panel.open&&$('#title').textContent==='Store admin'){show('Store admin','<p>Could not load the admin.</p>'+btn('Retry','admin()','pill'));fail(e)}}
+}
+function adminScreen(view){
+  if(!adminState||auth?.user?.id!==adminState.user||!adminViews.includes(view))return
+  adminView=view
+  const opts=(values,label)=>adminOption('',label)+values.map(x=>adminOption(x)).join('')
+  let filters=''
+  if(view==='Orders')filters='<input type="search" id="adminQuery" aria-label="Find orders" placeholder="Order ID, customer or product"><select id="adminFilter" aria-label="Order status">'+opts(orderStages,'All statuses')+'</select><select id="adminKind" aria-label="Customer type">'+opts(['Guest','Account'],'Guest and account')+'</select>'
+  if(view==='Inventory')filters='<input type="search" id="adminQuery" aria-label="Find products" placeholder="Product, collection or SKU"><select id="adminFilter" aria-label="Inventory status">'+opts(['Low stock','Sold out','Hidden','Published'],'All stock and visibility')+'</select>'+btn('Add product','edit()','solid')
+  if(view==='Customers')filters='<input type="search" id="adminQuery" aria-label="Find customers" placeholder="Customer name or phone"><select id="adminKind" aria-label="Customer type">'+opts(['Guest','Account'],'Guest and account')+'</select>'
+  const csv=['Orders','Inventory'].includes(view)?btn('Export filtered CSV','adminExport()','pill'):''
+  show('Store admin','<section class="admin-shell"><div class="admin-head"><p><strong>Blendday Essentials</strong> · Test mode</p><div>'+btn('Refresh','admin()','line')+' '+btn('Sign out','logout()','line')+'</div></div><div class="admin-tabs" role="group" aria-label="Admin sections">'+adminViews.map(name=>'<button type="button" aria-pressed="'+(name===view)+'" onclick="adminScreen(\''+name+'\')">'+name+'</button>').join('')+'</div>'+
+    (adminState.partial?'<p class="admin-note" role="status">Results are limited to the first 4,000 rows per list.</p>':'')+
+    '<h3>'+view+'</h3>'+(filters?'<div class="admin-filters">'+filters+csv+'</div>':'')+'<div id="adminResults"></div></section>')
+  for(const field of ['#adminQuery','#adminFilter','#adminKind'])$(field)?.addEventListener(field==='#adminQuery'?'input':'change',adminDraw)
+  adminDraw()
+}
+const adminOrderKind=o=>o.buyer?'Account':'Guest'
+const adminStock=p=>Number(p.stock)||0
+function adminCustomers(list){
+  const customers=new Map()
+  for(const o of list){
+    const d=o.delivery??{},phone=String(d.phone??'').replace(/\D/g,''),type=adminOrderKind(o)
+    const group=o.buyer?'account:'+o.buyer:phone?'guest:'+phone:'order:'+o.id
+    if(!customers.has(group))customers.set(group,{name:d.name||'Unnamed customer',phone,type,orders:0,total:0})
+    const c=customers.get(group);c.orders++;if(o.status!=='Cancelled')c.total+=Number(o.total)||0
+  }
+  return [...customers.values()]
+}
+function adminFiltered(){
+  if(!adminState||auth?.user?.id!==adminState.user)return []
+  const q=$('#adminQuery')?.value.trim().toLowerCase()||'',f=$('#adminFilter')?.value||'',kind=$('#adminKind')?.value||''
+  if(adminView==='Orders')return adminState.orders.filter(o=>(!f||o.status===f)&&(!kind||adminOrderKind(o)===kind)&&
+      (!q||[o.id,o.delivery?.name,o.delivery?.phone,...(o.products??[]).map(p=>p.name)].some(x=>adminFind(x,q))))
+  if(adminView==='Inventory')return inventory.filter(p=>(!f||({
+    'Low stock':p.active&&adminStock(p)>0&&adminStock(p)<=5,'Sold out':p.active&&adminStock(p)===0,
+    Hidden:!p.active,Published:p.active
+  })[f])&&(!q||[p.name,p.category,sources.find(s=>s.product_id===p.id)?.sku].some(x=>adminFind(x,q))))
+  if(adminView==='Customers')return adminCustomers(adminState.orders).filter(c=>(!kind||c.type===kind)&&
+      (!q||[c.name,c.phone].some(x=>adminFind(x,q))))
+  return []
+}
+function adminListHtml(list,render,label){
+  return '<p class="admin-count">'+list.length+' '+(list.length===1?({orders:'order',products:'product',customers:'customer'})[label]:label)+(list.length>100?' · showing first 100; narrow filters for more':'')+'</p>'+
+      (list.length?list.slice(0,100).map(render).join(''):'<p>No matching '+label+'.</p>')
+}
+function adminOrderRow(o){
+  const id=String(o.id), safeId=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)
+  const date=new Date(o.created_at),d=o.delivery??{}
+  const actions=safeId&&!['Cancelled','Delivered'].includes(o.status)?orderStages.slice(1)
+    .filter(x=>x!==o.status).map(x=>btn(x,"statusChange('"+id+"','"+x+"')",'pill')).join(' '):''
+  return '<details class="admin-record"><summary><strong>#'+esc(id.slice(0,8))+'</strong> · '+esc(money(Number(o.total)||0))+' · '+esc(o.status)+' · '+adminOrderKind(o)+'</summary><p>'+(!Number.isNaN(+date)?adminFormatDate.format(date):'Date unavailable')+' · Test order</p><p>'+['name','phone','street','city','pin'].map(k=>esc(d[k])).filter(Boolean).join(', ')+'</p>'+
+    '<ul>'+ (o.products??[]).map(p=>'<li>'+esc(p.name)+' × '+esc(p.qty)+' · '+money((Number(p.price)||0)*(Number(p.qty)||0))+'</li>').join('')+'</ul>'+
+    '<p>Shipping '+money(Number(o.shipping)||0)+' · Discount '+money(Number(o.discount)||0)+'</p><div class="admin-actions">'+actions+'</div></details>'
+}
+function adminDraw(){
+  if(!adminState||auth?.user?.id!==adminState.user||!$('#adminResults'))return
+  let html
+  const list=adminFiltered()
+  if(adminView==='Overview'){
+    const rows=adminState.orders,open=rows.filter(o=>!['Cancelled','Delivered'].includes(o.status)),delivered=rows.filter(o=>o.status==='Delivered')
+    html=adminCards([['Test orders',rows.length],['Open test orders',open.length],['Delivered test value',money(adminTotal(delivered))],['Low / zero stock',inventory.filter(p=>p.active&&adminStock(p)<=5).length]])+
+      '<p class="admin-note">Test activity only. No payments were collected or shipments sent by this dashboard.</p><h4>Recent orders</h4>'+ (rows.length?rows.slice(0,5).map(adminOrderRow).join(''):'<p>No test orders yet.</p>')
+  }else if(adminView==='Orders')html=adminListHtml(list,adminOrderRow,'orders')
+  else if(adminView==='Inventory')html='<p class="admin-note">Low stock: 1–5 units. Stock is a local test limit; check supplier availability before fulfilment.'+(adminState.supplyUnavailable?' Supplier details could not be loaded.':'')+'</p>'+
+    adminListHtml(list,p=>'<div class="row admin-record admin-product">'+picture(p)+'<div class="grow"><strong>'+esc(p.name)+'</strong><br>'+esc(p.category)+' · '+money(Number(p.price)||0)+'<br>'+adminStock(p)+' available · '+(p.active?'Published':'Hidden')+
+      sourcing(p)+'</div>'+(Number.isSafeInteger(Number(p.id))?btn('Edit','edit('+Number(p.id)+')','line'):'')+'</div>','products')
+  else html='<p class="admin-note">From order history only. Guest orders are grouped by delivery phone.</p>'+adminListHtml(list,c=>'<div class="admin-record"><strong>'+esc(c.name)+'</strong> · '+c.type+'<br>'+esc(c.phone)+' · '+c.orders+' order'+(c.orders===1?'':'s')+' · '+money(c.total)+' non-cancelled test value</div>','customers')
+  $('#adminResults').innerHTML=html
+}
+function adminCSV(value){
+  let s=String(value??'')
+  if(/^[\s\uFEFF]*[=+@-]/.test(s)||/^[\t\r\n]/.test(s))s="'"+s
+  return '"'+s.replace(/"/g,'""')+'"'
+}
+function adminExport(){
+  if(!adminState||auth?.user?.id!==adminState.user||!['Orders','Inventory'].includes(adminView))return
+  const list=adminFiltered(),isOrders=adminView==='Orders'
+  const rows=isOrders?[['Order ID','Created','Status','Checkout type','Test order value INR'],...list.map(o=>[o.id,o.created_at,o.status,adminOrderKind(o),o.total])]:
+    [['Product ID','Name','Collection','Price INR','Stock','Visibility'],...list.map(p=>[p.id,p.name,p.category,p.price,p.stock,p.active?'Published':'Hidden'])]
+  const csv='\ufeff'+rows.map(r=>r.map(adminCSV).join(',')).join('\r\n')
+  const object=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}))
+  const link=document.createElement('a');link.href=object;link.download='blendday-'+adminView.toLowerCase()+'.csv';link.click()
+  setTimeout(()=>URL.revokeObjectURL(object),1000)
+}
+async function statusChange(id,status){
+  if(adminBusy||!adminState||auth?.user?.id!==adminState.user||!orderStages.slice(1).includes(status))return
+  const order=adminState.orders.find(o=>o.id===id)
+  if(!order||order.status===status||['Cancelled','Delivered'].includes(order.status)||!confirm('Mark this test order as '+status+'?'))return
+  adminBusy=true
+  try{
+    const path='orders?id=eq.'+encodeURIComponent(id)
+    await db(path+'&status=eq.'+encodeURIComponent(order.status),{status},'PATCH')
+    const latest=await db(path+'&select=status')
+    if(latest[0]?.status!==status)throw Error('Status was not saved. Refresh and check the latest order status.')
+    await refresh()
+    if(panel.open&&$('#title').textContent==='Store admin')await admin()
+  }catch(e){fail(e)}finally{adminBusy=false}
+}
+panel.addEventListener('close',()=>{if(panel.open)return;adminRevision++;if(adminState||$('#title').textContent==='Store admin')$('#body').replaceChildren();adminState=null;inventory=[];sources=[]})
 let editing
 function edit(id){editing=id;let p=inventory.find(x=>x.id==id)||{};show(id?'Edit product':'Add product',form('saveProduct',input('name','Product name','text',p.name)+input('price','Price in INR','number',p.price,'min="1" max="1000000"')+input('stock','Stock','number',p.stock,'min="0"')+input('category','Collection','text',p.category)+'<label>Upload image (JPG, PNG or WebP, up to 5 MB)<input type="file" name="file" accept="image/jpeg,image/png,image/webp"></label><label>Or use an HTTPS URL or built-in filename<input name="image" value="'+esc(p.image)+'"></label>'+input('description','Description','text',p.description)+'<select name="active"><option value="true">Published</option><option value="false" '+(p.active===false?'selected':'')+'>Hidden</option></select>','Save product')+btn('Cancel','admin()','solid'))}
 async function saveProduct(data){
