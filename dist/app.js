@@ -156,13 +156,20 @@ function adminListHtml(list,render,label){
   return '<p class="admin-count">'+list.length+' '+(list.length===1?({orders:'order',products:'product',customers:'customer'})[label]:label)+(list.length>100?' · showing first 100; narrow filters for more':'')+'</p>'+
       (list.length?list.slice(0,100).map(render).join(''):'<p>No matching '+label+'.</p>')
 }
+function adminOrderThumbnail(line){
+  const id=String(line.id??line.product_id??'')
+  const image=id?inventory.find(product=>String(product.id)===id)?.image:null
+  const source=typeof image==='string'&&/^(?:https:\/\/[^\s]+|d[0-9]+\.webp)$/.test(image)?image:null
+  return '<span class="admin-order-thumb" aria-hidden="true">'+
+    (source?'<img src="'+esc(source)+'" alt="" width="44" height="44" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">':'')+'</span>'
+}
 function adminOrderRow(o){
   const id=String(o.id), safeId=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)
   const date=new Date(o.created_at),d=o.delivery??{}
   const actions=safeId&&!['Cancelled','Delivered'].includes(o.status)?orderStages.slice(1)
     .filter(x=>x!==o.status).map(x=>btn(x,"statusChange('"+id+"','"+x+"')",'pill')).join(' '):''
   return '<details class="admin-record"><summary><strong>#'+esc(id.slice(0,8))+'</strong> · '+esc(money(Number(o.total)||0))+' · '+esc(o.status)+' · '+adminOrderKind(o)+'</summary><p>'+(!Number.isNaN(+date)?adminFormatDate.format(date):'Date unavailable')+' · Test order</p><p>'+['name','phone','street','city','pin'].map(k=>esc(d[k])).filter(Boolean).join(', ')+'</p>'+
-    '<ul>'+ (o.products??[]).map(p=>'<li>'+esc(p.name)+' × '+esc(p.qty)+' · '+money((Number(p.price)||0)*(Number(p.qty)||0))+'</li>').join('')+'</ul>'+
+    '<ul class="admin-order-lines" role="list">'+ (o.products??[]).map(p=>'<li>'+adminOrderThumbnail(p)+'<span>'+esc(p.name)+' × '+esc(p.qty)+' · '+money((Number(p.price)||0)*(Number(p.qty)||0))+'</span></li>').join('')+'</ul>'+
     '<p>Shipping '+money(Number(o.shipping)||0)+' · Discount '+money(Number(o.discount)||0)+'</p><div class="admin-actions">'+actions+'</div></details>'
 }
 function adminDraw(){

@@ -42,3 +42,10 @@ dialog:has(.admin-shell){width:min(860px,100%);box-sizing:border-box}
 .admin-product .grow{min-width:0}
 .admin-actions{margin-top:10px}
 .admin-record summary{cursor:pointer}
+
+.admin-order-lines{list-style:none;padding:0;margin:12px 0;display:grid;gap:8px}
+.admin-order-lines li{display:flex;align-items:center;gap:10px;min-width:0}
+.admin-order-lines li>span:last-child{min-width:0}
+.admin-order-thumb{position:relative;flex:0 0 44px;width:44px;height:44px;border-radius:7px;overflow:hidden;display:grid;place-items:center;background:#e9e6dc}
+.admin-order-thumb::before{content:"";width:17px;height:13px;border:1px solid #7e7b70;border-radius:2px;background:linear-gradient(145deg,transparent 53%,#7e7b70 54% 59%,transparent 60%)}
+.admin-order-thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#e9e6dc}
